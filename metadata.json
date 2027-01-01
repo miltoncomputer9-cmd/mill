@@ -1,0 +1,6 @@
+{
+  "name": "পল্লী বাজার বিল সেবা",
+  "description": "বাংলাদেশের গ্রামীণ টেলিকম দোকানের জন্য পল্লী বিদ্যুৎ বিল সংগ্রহ, AI বিল স্ক্যান, বকেয়া ও অগ্রিম হিসাব, রসিদ এবং Google Sheets সিঙ্ক সহ পূর্ণাঙ্গ ম্যানেজমেন্ট ওয়েব অ্যাপ।",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
