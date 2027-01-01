@@ -4,12 +4,19 @@ import {
   signInWithPopup,
   GoogleAuthProvider,
   onAuthStateChanged,
+  setPersistence,
+  browserLocalPersistence,
   User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
+
+// ডিভাইসে একবার লগইন করলে লগ আউট না করা পর্যন্ত সেশন সংরক্ষিত রাখুন
+setPersistence(auth, browserLocalPersistence).catch((err) => {
+  console.warn('Auth persistence setup warning:', err);
+});
 
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
@@ -29,20 +36,16 @@ let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 
 export const initAuth = (
-  onAuthSuccess: (user: User, token: string) => void,
-  onAuthFailure: (user?: User | null) => void
+  onAuthSuccess: (user: User, token: string | null) => void,
+  onAuthFailure: () => void
 ) => {
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user) {
-      if (cachedAccessToken) {
-        onAuthSuccess(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        onAuthFailure(user);
-      }
-    } else {
+      // লগ আউট না করা পর্যন্ত ইউজার লগইন অবস্থাতেই থাকবেন (টোকেন না থাকলেও অফলাইন অ্যাপ চলবে)
+      onAuthSuccess(user, cachedAccessToken);
+    } else if (!isSigningIn) {
       cachedAccessToken = null;
-      onAuthFailure(null);
+      onAuthFailure();
     }
   });
 };

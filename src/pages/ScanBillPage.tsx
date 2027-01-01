@@ -494,12 +494,12 @@ export const ScanBillPage: React.FC = () => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI স্ক্যান ব্যর্থ হয়েছে।';
       const serverUnavailable =
-        msg.includes('AI স্ক্যান সার্ভার চালু নেই') || msg.includes('GEMINI_API_KEY');
+        msg.includes('/api/scan-bill') ||
+        msg.includes('GEMINI_API_KEY পাওয়া যায়নি') ||
+        msg.includes('কনফিগার করা নেই');
       if (allowAutoFallback && serverUnavailable) {
         setScanningEngine('idle');
-        setScanError(
-          'এই হোস্টিংয়ে AI স্ক্যান সার্ভার কনফিগার করা নেই — তাই স্বয়ংক্রিয়ভাবে ফ্রি স্মার্ট OCR চালু করা হয়েছে।'
-        );
+        setScanError(`${msg} — ততক্ষণ স্বয়ংক্রিয়ভাবে ফ্রি স্মার্ট OCR চালানো হয়েছে।`);
         await runLocalOCR(imgToScan);
         return;
       }

@@ -351,6 +351,53 @@ export async function scanBillWithLocalOCR(
 }
 
 /**
+ * Compresses a copy of the image specifically for fast AI upload (well under Netlify Free's 6 MB & 10s limits)
+ * while leaving the user's high-resolution preview untouched.
+ */
+async function prepareImageForAIScan(
+  dataUrl: string,
+  maxDim = 1400,
+  quality = 0.82
+): Promise<{ dataUrl: string; mimeType: string }> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      let { width, height } = img;
+      if (width <= maxDim && height <= maxDim && dataUrl.length < 750_000) {
+        resolve({
+          dataUrl,
+          mimeType: dataUrl.startsWith('data:image/png') ? 'image/png' : 'image/jpeg',
+        });
+        return;
+      }
+      if (width > maxDim || height > maxDim) {
+        if (width >= height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve({ dataUrl, mimeType: 'image/jpeg' });
+        return;
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+      resolve({ dataUrl: canvas.toDataURL('image/jpeg', quality), mimeType: 'image/jpeg' });
+    };
+    img.onerror = () => resolve({ dataUrl, mimeType: 'image/jpeg' });
+    img.src = dataUrl;
+  });
+}
+
+/**
  * High-accuracy Bangla + English bill extraction via secure server-side Gemini AI route
  * (works on AI Studio, Node.js servers, and Netlify with Netlify Functions + GEMINI_API_KEY).
  */
@@ -358,25 +405,37 @@ export async function scanBillWithGeminiAI(
   imageDataUrl: string,
   mimeType: string
 ): Promise<ScannedBillData> {
+  const optimized = await prepareImageForAIScan(imageDataUrl);
   const res = await fetch('/api/scan-bill', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      imageBase64: imageDataUrl,
-      mimeType,
+      imageBase64: optimized.dataUrl,
+      mimeType: optimized.mimeType || mimeType,
     }),
   });
 
   const contentType = (res.headers.get('content-type') || '').toLowerCase();
   if (!contentType.includes('application/json')) {
+    if (res.status === 413) {
+      throw new Error('ছবির সাইজ অনেক বড় (৬ MB সীমা)। ছবিটি ক্রপ বা ছোট করে আবার চেষ্টা করুন।');
+    }
+    if (res.status === 504) {
+      throw new Error('AI স্ক্যানের সময়সীমা শেষ হয়েছে (Timeout)। ছবিটি ক্রপ করে ছোট করে আবার চেষ্টা করুন।');
+    }
+    if (res.status === 502 || res.status === 500) {
+      throw new Error(
+        `AI সার্ভার ফাংশনে ত্রুটি হয়েছে (HTTP ${res.status})। Netlify Dashboard → Logs → Functions চেক করুন।`
+      );
+    }
     throw new Error(
-      'এই হোস্টিংয়ে (যেমন স্ট্যাটিক Netlify ড্র্যাগ-ড্রপ) AI স্ক্যান সার্ভার চালু নেই। GitHub দিয়ে Netlify-তে যুক্ত করে GEMINI_API_KEY সেট করুন, অথবা "ফ্রি স্মার্ট OCR" ব্যবহার করুন।'
+      `AI স্ক্যান রাউট (/api/scan-bill) পাওয়া যায়নি (HTTP ${res.status})। GitHub-এ netlify.toml এবং netlify/functions ফোল্ডার পুশ করে পুনরায় Deploy করুন।`
     );
   }
 
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(payload?.error || 'AI বিল স্ক্যান করতে সমস্যা হয়েছে।');
+    throw new Error(payload?.error || `AI বিল স্ক্যান করতে সমস্যা হয়েছে (HTTP ${res.status})।`);
   }
 
   const d = payload.data || {};

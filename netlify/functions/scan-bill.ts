@@ -1,5 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
-
 const BILL_SCAN_SCHEMA = {
   type: 'object',
   properties: {
@@ -105,6 +103,11 @@ function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   });
 }
 
+function getGeminiApiKey(): string {
+  const raw = typeof process !== 'undefined' && process.env ? process.env.GEMINI_API_KEY : '';
+  return (raw || '').trim();
+}
+
 export default async (req: Request): Promise<Response> => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204 });
@@ -114,16 +117,16 @@ export default async (req: Request): Promise<Response> => {
   }
 
   try {
-    const body = (await req.json().catch(() => ({}))) as {
+    const body = (await req.json().catch(() => null)) as {
       imageBase64?: string;
       mimeType?: string;
-    };
-    const { imageBase64, mimeType } = body;
+    } | null;
 
-    if (!imageBase64 || typeof imageBase64 !== 'string') {
+    if (!body || !body.imageBase64 || typeof body.imageBase64 !== 'string') {
       return jsonResponse({ error: 'বিলের ছবির ডেটা পাওয়া যায়নি।' }, 400);
     }
 
+    const { imageBase64, mimeType } = body;
     const allowedMime = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
     const normalizedMime =
       mimeType && allowedMime.includes(mimeType.toLowerCase())
@@ -140,17 +143,27 @@ export default async (req: Request): Promise<Response> => {
       );
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
+    // Netlify Free Functions limit request payloads to ~6 MB
+    if (cleanBase64.length > 5_500_000) {
+      return jsonResponse(
+        { error: 'ছবির সাইজ অনেক বড়। দয়া করে ছবিটি ক্রপ বা ছোট করে আবার চেষ্টা করুন।' },
+        413
+      );
+    }
+
+    const apiKey = getGeminiApiKey();
     if (!apiKey) {
       return jsonResponse(
         {
           error:
-            'Netlify সাইটে GEMINI_API_KEY সেট করা নেই। Netlify Dashboard → Site configuration → Environment variables-এ GEMINI_API_KEY যোগ করে পুনরায় Deploy করুন। ততক্ষণ ফ্রি লোকাল OCR ব্যবহার করতে পারেন।',
+            'Netlify সাইটে GEMINI_API_KEY পাওয়া যায়নি। Site configuration → Environment variables-এ GEMINI_API_KEY যোগ করে Trigger deploy করুন।',
         },
         503
       );
     }
 
+    // Dynamic import avoids esbuild CJS/ESM dynamic-require issues when externalized on Netlify
+    const { GoogleGenAI } = await import('@google/genai');
     const ai = new GoogleGenAI({ apiKey });
 
     const systemInstruction = `তুমি বাংলাদেশের পল্লী বিদ্যুৎ (BREB / Palli Bidyut Samity) বিদ্যুৎ বিলের ছবি থেকে তথ্য শনাক্ত করার একজন অত্যন্ত সতর্ক ও নির্ভুল OCR বিশেষজ্ঞ।
@@ -199,19 +212,35 @@ export default async (req: Request): Promise<Response> => {
     const parsed = JSON.parse(rawText);
     return jsonResponse({ ok: true, data: parsed, engine: 'gemini' }, 200);
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'অজানা ত্রুটি';
+    const message = err instanceof Error ? err.message : String(err || 'Unknown error');
+    console.error('Netlify scan-bill error:', message.slice(0, 300));
+
     const statusCode =
       message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
         ? 429
-        : message.includes('403') || message.includes('API_KEY_INVALID')
+        : message.includes('401') ||
+          message.includes('403') ||
+          message.includes('API_KEY_INVALID') ||
+          message.includes('API key not valid')
         ? 403
+        : message.includes('400') && message.toLowerCase().includes('image')
+        ? 400
         : 500;
+
     const userMessage =
       statusCode === 429
-        ? 'AI স্ক্যানের ফ্রি কোটা সাময়িকভাবে শেষ হয়েছে। ফ্রি লোকাল OCR অথবা ম্যানুয়াল এন্ট্রি ব্যবহার করুন।'
+        ? 'AI স্ক্যানের ফ্রি কোটা সাময়িকভাবে শেষ হয়েছে। ফ্রি স্মার্ট OCR অথবা ম্যানুয়াল এন্ট্রি ব্যবহার করুন।'
         : statusCode === 403
-        ? 'Netlify-এর GEMINI_API_KEY সঠিক নয়। Environment variables পরীক্ষা করুন।'
-        : 'বিল স্ক্যান করতে সমস্যা হয়েছে। ছবিটি আরও স্পষ্ট করে পুনরায় চেষ্টা করুন অথবা লোকাল OCR ব্যবহার করুন।';
-    return jsonResponse({ error: userMessage, details: message }, statusCode);
+        ? 'Netlify-এর GEMINI_API_KEY সঠিক নয় বা অনুমোদিত নয়। Environment variables পরীক্ষা করুন।'
+        : statusCode === 400
+        ? 'ছবিটি AI পড়তে পারেনি। দয়া করে পরিষ্কার JPG/PNG ছবি দিয়ে পুনরায় চেষ্টা করুন।'
+        : 'AI বিল স্ক্যান করতে সমস্যা হয়েছে। ছবিটি আরও স্পষ্ট করে পুনরায় চেষ্টা করুন অথবা ফ্রি স্মার্ট OCR ব্যবহার করুন।';
+
+    return jsonResponse({ error: userMessage }, statusCode);
   }
+};
+
+// Netlify Functions v2 custom routing: serves POST /api/scan-bill directly
+export const config = {
+  path: '/api/scan-bill',
 };

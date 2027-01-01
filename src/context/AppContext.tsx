@@ -306,7 +306,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [settings.theme]);
 
-  // Auth listener
+  // Auth listener — keeps the user logged in on this device until explicit logout
   useEffect(() => {
     const unsubscribe = initAuth(
       (signedInUser, token) => {
@@ -479,8 +479,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (err instanceof AuthExpiredError) {
           clearAccessToken();
           setAccessToken(null);
-          setNeedsAuth(true);
-          setAuthNotice(err.message);
+          if (!silent) {
+            showToast(
+              'Google Sheets অনুমতি নবায়ন করতে আবার "সিঙ্ক" বাটনে ক্লিক করুন।',
+              'info'
+            );
+          }
           return false;
         }
         const msg = err instanceof Error ? err.message : 'সিঙ্ক করতে সমস্যা হয়েছে।';
@@ -555,34 +559,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast('আপনি সফলভাবে সাইন আউট করেছেন।', 'info');
   }, [showToast]);
 
+  const ensureSheetsToken = useCallback(
+    async (interactive: boolean): Promise<string | null> => {
+      if (accessToken) return accessToken;
+      if (!interactive) return null;
+      try {
+        const res = await googleSignIn();
+        setUser(res.user);
+        setAccessToken(res.accessToken);
+        setNeedsAuth(false);
+        return res.accessToken;
+      } catch (err: unknown) {
+        console.error('Sheets reconnect error:', err);
+        showToast('Google Sheets অনুমতি নেওয়া যায়নি। আবার চেষ্টা করুন।', 'error');
+        return null;
+      }
+    },
+    [accessToken, showToast]
+  );
+
   const syncNow = useCallback(
     async (silent = false) => {
-      if (!accessToken) {
-        if (!silent) showToast('সিঙ্ক করতে Google অ্যাকাউন্টে লগইন করুন।', 'info');
-        return false;
-      }
-      return syncWithToken(accessToken, silent, false);
+      const token = await ensureSheetsToken(!silent);
+      if (!token) return false;
+      return syncWithToken(token, silent, false);
     },
-    [accessToken, syncWithToken, showToast]
+    [ensureSheetsToken, syncWithToken]
   );
 
   const pullFromSheets = useCallback(async () => {
-    if (!accessToken) {
-      showToast('প্রথমে Google অ্যাকাউন্টে লগইন করুন।', 'info');
-      return false;
-    }
-    return syncWithToken(accessToken, false, true);
-  }, [accessToken, syncWithToken, showToast]);
+    const token = await ensureSheetsToken(true);
+    if (!token) return false;
+    return syncWithToken(token, false, true);
+  }, [ensureSheetsToken, syncWithToken]);
 
   const resetAndRebuildSheet = useCallback(async () => {
-    if (!accessToken) {
-      showToast('প্রথমে Google অ্যাকাউন্টে লগইন করুন।', 'info');
-      return false;
-    }
     if (!navigator.onLine) {
       showToast('ইন্টারনেট সংযোগ নেই।', 'error');
       return false;
     }
+    const token = await ensureSheetsToken(true);
+    if (!token) return false;
     if (syncInFlightRef.current) return false;
     syncInFlightRef.current = true;
     setIsSyncing(true);
@@ -590,7 +607,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const localSnap = await loadFullSnapshot();
       const { spreadsheetId, syncedAt } = await rebuildBanglaSpreadsheet(
-        accessToken,
+        token,
         localSnap.settings.spreadsheetId || undefined,
         {
           ...localSnap,
@@ -638,8 +655,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (err instanceof AuthExpiredError) {
         clearAccessToken();
         setAccessToken(null);
-        setNeedsAuth(true);
-        setAuthNotice(err.message);
+        showToast(
+          'Google Sheets অনুমতি নবায়ন করতে আবার বাটনে ক্লিক করুন।',
+          'info'
+        );
         return false;
       }
       const msg = err instanceof Error ? err.message : 'Google Sheet নতুন করে তৈরি করা যায়নি।';
@@ -650,7 +669,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       syncInFlightRef.current = false;
       setIsSyncing(false);
     }
-  }, [accessToken, showToast]);
+  }, [ensureSheetsToken, showToast]);
 
   // Auto-sync when internet comes back online
   const pendingSyncCount = useMemo(() => {
